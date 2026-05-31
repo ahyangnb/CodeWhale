@@ -101,7 +101,7 @@ export async function GET(req: Request) {
         result = { error: "unknown task" };
     }
     return NextResponse.json({ ok: true, task, result });
-  } catch (e) {
-    return NextResponse.json({ ok: false, error: String(e) }, { status: 200 });
+  } catch {
+    return NextResponse.json({ ok: false, error: "internal error" }, { status: 200 });
   }
 }

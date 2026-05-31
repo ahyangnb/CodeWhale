@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
-use tower_http::cors::{Any, CorsLayer};
+use tower_http::cors::CorsLayer;
 
 use crate::automation_manager::{
     AutomationManager, AutomationRecord, AutomationRunRecord, AutomationSchedulerConfig,
@@ -522,6 +522,7 @@ pub fn build_router(state: RuntimeApiState) -> Router {
         .route("/v1/automations/{id}/resume", post(resume_automation))
         .route("/v1/automations/{id}/runs", get(list_automation_runs))
         .route("/v1/usage", get(get_usage))
+        .route("/v1/runtime/info", get(runtime_info))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             require_runtime_token,
@@ -529,7 +530,6 @@ pub fn build_router(state: RuntimeApiState) -> Router {
 
     Router::new()
         .route("/health", get(health))
-        .route("/v1/runtime/info", get(runtime_info))
         .merge(api_routes)
         .layer(cors_layer(&state.cors_origins))
         .with_state(state)
@@ -548,13 +548,12 @@ async fn require_runtime_token(
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|raw| raw.strip_prefix("Bearer "))
-        .is_some_and(|token| token == expected)
+        .is_some_and(|token| constant_time_eq(token, expected))
         || req
             .headers()
             .get("x-deepseek-runtime-token")
             .and_then(|value| value.to_str().ok())
-            .is_some_and(|token| token == expected)
-        || token_from_query(req.uri().query()).is_some_and(|token| token == expected);
+            .is_some_and(|token| constant_time_eq(token, expected));
 
     if authorized {
         next.run(req).await
@@ -572,13 +571,14 @@ async fn require_runtime_token(
     }
 }
 
-fn token_from_query(query: Option<&str>) -> Option<&str> {
-    query.and_then(|query| {
-        query.split('&').find_map(|pair| {
-            let (key, value) = pair.split_once('=')?;
-            (key == "token").then_some(value)
-        })
-    })
+fn constant_time_eq(a: &str, b: &str) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.bytes()
+        .zip(b.bytes())
+        .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+        == 0
 }
 
 async fn health() -> Json<HealthResponse> {
@@ -1778,7 +1778,11 @@ fn cors_layer(extra_origins: &[String]) -> CorsLayer {
             Method::DELETE,
             Method::OPTIONS,
         ])
-        .allow_headers(Any)
+        .allow_headers([
+            header::CONTENT_TYPE,
+            header::AUTHORIZATION,
+            header::HeaderName::from_static("x-deepseek-runtime-token"),
+        ])
 }
 
 fn map_task_err(err: anyhow::Error) -> ApiError {
@@ -2231,12 +2235,13 @@ mod tests {
             .error_for_status()?;
         assert_eq!(bearer.status(), StatusCode::OK);
 
+        // Query-string tokens are no longer accepted (tokens in URLs leak
+        // to proxies, browser history, and access logs).
         let query_token = client
             .get(format!("http://{addr}/v1/threads/summary?token={token}"))
             .send()
-            .await?
-            .error_for_status()?;
-        assert_eq!(query_token.status(), StatusCode::OK);
+            .await?;
+        assert_eq!(query_token.status(), StatusCode::UNAUTHORIZED);
 
         handle.abort();
         Ok(())

@@ -105,8 +105,7 @@ export async function POST(req: Request) {
     });
 
     if (!ghRes.ok) {
-      const text = await ghRes.text();
-      return NextResponse.json({ error: `GitHub ${ghRes.status}: ${text}` }, { status: 502 });
+      return NextResponse.json({ error: `GitHub API returned ${ghRes.status}` }, { status: 502 });
     }
 
     // Mark as posted
